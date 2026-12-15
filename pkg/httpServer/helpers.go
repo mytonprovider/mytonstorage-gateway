@@ -2,6 +2,7 @@ package httpServer
 
 import (
 	"bufio"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -66,20 +67,13 @@ func errorHandler(c *fiber.Ctx, err error) error {
 	return c.Status(fiber.StatusInternalServerError).JSON(errorResponse)
 }
 
-func validateBagID(bagid string) bool {
-	if len(bagid) != 64 {
-		return false
+func parseBagID(s string) (string, bool) {
+	bag, err := hex.DecodeString(s)
+	if err != nil || len(bag) != 32 {
+		return "", false
 	}
 
-	bagid = strings.ToLower(bagid)
-	for i := range 64 {
-		c := bagid[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-			return false
-		}
-	}
-
-	return true
+	return hex.EncodeToString(bag), true
 }
 
 func sanitizePath(p string) (string, error) {
