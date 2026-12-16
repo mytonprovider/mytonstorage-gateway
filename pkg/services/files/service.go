@@ -171,6 +171,12 @@ func (s *service) rememberHeaderFail(bagID string) {
 func (s *service) doEnsureBagInStorage(ctx context.Context, bagID string, log *slog.Logger) error {
 	start := time.Now()
 
+	// The header may be there already: a flight has just loaded it, or the caller got here
+	// for a path the bag does not have. Success is not remembered anywhere else.
+	if bag, err := s.tonstorage.GetBag(ctx, bagID); err == nil && (bag.HeaderLoaded || len(bag.Files) > 0) {
+		return nil
+	}
+
 	if err := s.tonstorage.AddBag(ctx, bagID, false); err != nil {
 		// Bag may already be present (race / previous request) — continue to wait for header.
 		if _, getErr := s.tonstorage.GetBag(ctx, bagID); getErr != nil {

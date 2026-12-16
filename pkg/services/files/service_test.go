@@ -373,3 +373,17 @@ func TestGetPathInfoCanceledWaiterDoesNotAbortFlight(t *testing.T) {
 		t.Fatalf("AddBag calls = %d, want 1", got)
 	}
 }
+
+func TestGetPathInfoMissingPathInLoadedBagSkipsAddBag(t *testing.T) {
+	root := t.TempDir()
+	st := &fakeStorage{bag: testBag(root, "bagdir")}
+	remote := &fakeRemote{files: st.bag.Files}
+	svc := newTestService(st, remote)
+
+	if _, err := svc.GetPathInfo(context.Background(), "bag", "missing.txt"); err == nil {
+		t.Fatal("GetPathInfo: want error for a path the bag does not have")
+	}
+	if st.addCalls != 0 {
+		t.Fatalf("AddBag calls = %d, want 0", st.addCalls)
+	}
+}
