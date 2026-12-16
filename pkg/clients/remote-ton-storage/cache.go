@@ -46,7 +46,16 @@ func (bc *BagsCache) Get(bagID string) (*tonstorage.Torrent, tonstorage.TorrentD
 	return entry.torrent, entry.downloader, true
 }
 
-func (bc *BagsCache) Set(bagID string, torrent *tonstorage.Torrent, downloader tonstorage.TorrentDownloader) {
+func (bc *BagsCache) Touch(bagID string) {
+	bc.mutex.Lock()
+	defer bc.mutex.Unlock()
+
+	if entry, ok := bc.cache[strings.ToLower(bagID)]; ok {
+		entry.lastUsed = time.Now()
+	}
+}
+
+func (bc *BagsCache) Set(bagID string, torrent *tonstorage.Torrent, downloader tonstorage.TorrentDownloader) (evicted []*torrentCacheEntry) {
 	bc.mutex.Lock()
 	defer bc.mutex.Unlock()
 
@@ -67,12 +76,31 @@ func (bc *BagsCache) Set(bagID string, torrent *tonstorage.Torrent, downloader t
 
 	bc.cache[strings.ToLower(bagID)] = entry
 
-	for bc.freeUnsafe() {
+	for e := bc.freeUnsafe(); e != nil; e = bc.freeUnsafe() {
+		evicted = append(evicted, e)
 	}
 
 	if bc.metrics != nil {
 		bc.metrics.activeTorrents.Set(float64(len(bc.cache)))
 	}
+	return
+}
+
+func (bc *BagsCache) TakeIdle(maxIdle time.Duration) (idle []*torrentCacheEntry) {
+	bc.mutex.Lock()
+	defer bc.mutex.Unlock()
+
+	for bagID, entry := range bc.cache {
+		if time.Since(entry.lastUsed) > maxIdle {
+			idle = append(idle, entry)
+			delete(bc.cache, bagID)
+		}
+	}
+
+	if bc.metrics != nil && len(idle) > 0 {
+		bc.metrics.activeTorrents.Set(float64(len(bc.cache)))
+	}
+	return
 }
 
 func (bc *BagsCache) Clear() {
@@ -94,7 +122,7 @@ func (bc *BagsCache) Clear() {
 	}
 }
 
-func (bc *BagsCache) freeUnsafe() (updated bool) {
+func (bc *BagsCache) freeUnsafe() (evicted *torrentCacheEntry) {
 	if len(bc.cache) > bc.config.MaxCacheEntries {
 		var oldestBagID string
 		oldestTime := time.Now()
@@ -107,15 +135,11 @@ func (bc *BagsCache) freeUnsafe() (updated bool) {
 		}
 
 		if oldestBagID != "" {
-			if entry := bc.cache[oldestBagID]; entry != nil && entry.downloader != nil {
-				entry.torrent.Stop()
-				entry.downloader.Close()
-			}
+			evicted = bc.cache[oldestBagID]
 			delete(bc.cache, oldestBagID)
 			if bc.metrics != nil {
 				bc.metrics.cacheEvicts.Inc()
 			}
-			updated = true
 		}
 	}
 

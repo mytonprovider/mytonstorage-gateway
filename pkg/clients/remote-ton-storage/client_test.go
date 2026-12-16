@@ -20,6 +20,7 @@ func newTestClient(load func(context.Context, string) (*tonstorage.Torrent, tons
 		torrentFailTTL:    time.Hour,
 		flights:           make(map[string]*torrentFlight),
 		failUntil:         make(map[string]torrentFail),
+		store:             NewVirtualStorage(),
 	}
 }
 
@@ -179,6 +180,96 @@ func TestGetTorrentCanceledWaiterDoesNotAbortFlight(t *testing.T) {
 	}
 	if got := calls.Load(); got != 1 {
 		t.Fatalf("loadTorrent calls = %d, want 1", got)
+	}
+}
+
+func TestFailedTorrentLeavesStore(t *testing.T) {
+	var c *client
+	c = newTestClient(func(context.Context, string) (*tonstorage.Torrent, tonstorage.TorrentDownloader, error) {
+		torrent := tonstorage.NewTorrent("", c.store, nil)
+		torrent.BagID = make([]byte, 32)
+		_ = c.store.SetTorrent(torrent)
+		return torrent, nil, ErrTimeout
+	})
+
+	if _, _, err := c.getTorrent(context.Background(), "bag"); err != ErrTimeout {
+		t.Fatalf("getTorrent: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for len(c.store.GetAll()) != 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("failed torrent is still in the store")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestTakeIdleKeepsTouched(t *testing.T) {
+	bc := NewBagsCache(8)
+	bc.Set("idle", &tonstorage.Torrent{}, nil)
+	bc.Set("used", &tonstorage.Torrent{}, nil)
+	bc.cache["idle"].lastUsed = time.Now().Add(-time.Hour)
+	bc.cache["used"].lastUsed = time.Now().Add(-time.Hour)
+	bc.Touch("used")
+
+	if idle := bc.TakeIdle(time.Minute); len(idle) != 1 {
+		t.Fatalf("idle entries = %d, want 1", len(idle))
+	}
+	if _, _, ok := bc.Get("idle"); ok {
+		t.Fatal("idle entry is still cached")
+	}
+	if _, _, ok := bc.Get("used"); !ok {
+		t.Fatal("touched entry was taken")
+	}
+}
+
+type closeCountingDownloader struct {
+	tonstorage.TorrentDownloader
+	closed atomic.Int32
+}
+
+func (d *closeCountingDownloader) Close() {
+	d.closed.Add(1)
+}
+
+func TestReleaseStopsAndForgetsTorrent(t *testing.T) {
+	c := newTestClient(nil)
+	torrent := tonstorage.NewTorrent("", c.store, nil)
+	torrent.BagID = make([]byte, 32)
+	_ = c.store.SetTorrent(torrent)
+	if err := torrent.Start(true, false, false); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	downloader := &closeCountingDownloader{}
+	c.bagsCache.Set("bag", torrent, downloader)
+
+	c.releaseTorrents(c.bagsCache.TakeIdle(0))
+
+	if downloader.closed.Load() != 1 {
+		t.Fatal("downloader was not closed")
+	}
+	if active, _ := torrent.IsActive(); active {
+		t.Fatal("torrent is still active")
+	}
+	if got := c.store.GetAll(); len(got) != 0 {
+		t.Fatalf("torrents left in the store = %d, want 0", len(got))
+	}
+}
+
+func TestRemoveTorrentKeepsNewerLoad(t *testing.T) {
+	v := NewVirtualStorage()
+	older := &tonstorage.Torrent{BagID: make([]byte, 32)}
+	newer := &tonstorage.Torrent{BagID: make([]byte, 32)}
+	_ = v.SetTorrent(older)
+	_ = v.SetTorrent(newer)
+
+	v.RemoveTorrent(older)
+	if got := v.GetAll(); len(got) != 1 || got[0] != newer {
+		t.Fatal("removing the older torrent dropped the newer one")
+	}
+	v.RemoveTorrent(newer)
+	if got := v.GetAll(); len(got) != 0 {
+		t.Fatalf("torrents left = %d, want 0", len(got))
 	}
 }
 

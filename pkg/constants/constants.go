@@ -15,6 +15,9 @@ const (
 
 	RemoteDownloaderTimeout   = 10 * time.Second
 	RemoteTorrentFailCacheTTL = 2 * time.Minute
+
+	// Tonutils-Proxy stops unused bags after 5 min; after 10 min tonutils-storage closes idle peers anyway
+	RemoteTorrentIdleTimeout = 10 * time.Minute
 )
 
 // Sorting constants

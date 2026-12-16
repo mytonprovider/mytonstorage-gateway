@@ -82,6 +82,8 @@ type client struct {
 	conn        *tonstorage.Connector
 
 	store *VirtualStorage
+
+	stopCleaner context.CancelFunc
 }
 
 func (c *client) StreamFile(ctx context.Context, bagID, path string) (FileStream, error) {
@@ -148,6 +150,7 @@ func (c *client) StreamFile(ctx context.Context, bagID, path string) (FileStream
 			default:
 			}
 
+			c.bagsCache.Touch(bagID)
 			data, _, err := fetch.Get(dlCtx, p)
 			if err != nil {
 				_ = pw.CloseWithError(fmt.Errorf("failed to download piece %d: %w", p, err))
@@ -243,6 +246,9 @@ func (c *client) Close() {
 	if c == nil {
 		return
 	}
+	if c.stopCleaner != nil {
+		c.stopCleaner()
+	}
 	if c.srv != nil {
 		c.srv.Stop()
 	}
@@ -307,6 +313,38 @@ func (c *client) runTorrentFlight(flight *torrentFlight, bagID string) {
 	}
 	close(flight.done)
 	c.dropTorrentFlight(bagID, flight)
+
+	// Waiters are released first: forgetting waits for the torrent's goroutines.
+	if err != nil && t != nil {
+		c.forgetTorrent(t)
+	}
+}
+
+func (c *client) cleaner(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(3 * time.Second):
+		}
+		c.releaseTorrents(c.bagsCache.TakeIdle(constants.RemoteTorrentIdleTimeout))
+	}
+}
+
+func (c *client) releaseTorrents(entries []*torrentCacheEntry) {
+	for _, entry := range entries {
+		if entry.downloader != nil {
+			entry.downloader.Close()
+		}
+		c.forgetTorrent(entry.torrent)
+	}
+}
+
+// tonutils-storage's start goroutine stores the torrent again after the header; remove only after it exits.
+func (c *client) forgetTorrent(t *tonstorage.Torrent) {
+	t.Stop()
+	t.Wait()
+	c.store.RemoveTorrent(t)
 }
 
 func (c *client) dropTorrentFlight(bagID string, flight *torrentFlight) {
@@ -391,7 +429,9 @@ func (c *client) doLoadTorrent(ctx context.Context, bagID string) (torrent *tons
 		return
 	}
 
-	c.bagsCache.Set(bagID, torrent, downloader)
+	if evicted := c.bagsCache.Set(bagID, torrent, downloader); len(evicted) > 0 {
+		go c.releaseTorrents(evicted)
+	}
 
 	return
 }
@@ -455,7 +495,8 @@ func NewClient(ctx context.Context, configURL string, cache *BagsCache, metrics 
 		cache.WithMetrics(metrics)
 	}
 
-	return &client{
+	cleanerCtx, stopCleaner := context.WithCancel(context.Background())
+	c := &client{
 		bagsCache:         cache,
 		netMgr:            netMgr,
 		dhtGateway:        dhtGateway,
@@ -470,5 +511,9 @@ func NewClient(ctx context.Context, configURL string, cache *BagsCache, metrics 
 		torrentFailTTL:    constants.RemoteTorrentFailCacheTTL,
 		flights:           make(map[string]*torrentFlight),
 		failUntil:         make(map[string]torrentFail),
-	}, nil
+		stopCleaner:       stopCleaner,
+	}
+	go c.cleaner(cleanerCtx)
+
+	return c, nil
 }
