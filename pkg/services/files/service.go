@@ -103,14 +103,20 @@ func (s *service) GetPathInfo(ctx context.Context, bagID, path string) (private.
 }
 
 func (s *service) ensureBagInStorage(ctx context.Context, bagID string, log *slog.Logger) error {
+	// One lock for the check and the flight lookup: a flight that fails in between would be missed.
+	s.ensureMu.Lock()
 	if s.headerRecentlyFailed(bagID) {
+		s.ensureMu.Unlock()
 		return errBagHeaderRecentlyFailed
 	}
 
-	flight, leader := s.getOrStartFlight(bagID)
-	if leader {
+	flight, running := s.flights[bagID]
+	if !running {
+		flight = &headerFlight{done: make(chan struct{})}
+		s.flights[bagID] = flight
 		go s.runHeaderFlight(flight, bagID, log)
 	}
+	s.ensureMu.Unlock()
 
 	select {
 	case <-ctx.Done():
@@ -131,19 +137,6 @@ func (s *service) runHeaderFlight(flight *headerFlight, bagID string, log *slog.
 	}
 	close(flight.done)
 	s.dropFlight(bagID, flight)
-}
-
-func (s *service) getOrStartFlight(bagID string) (*headerFlight, bool) {
-	s.ensureMu.Lock()
-	defer s.ensureMu.Unlock()
-
-	if f, ok := s.flights[bagID]; ok {
-		return f, false
-	}
-
-	f := &headerFlight{done: make(chan struct{})}
-	s.flights[bagID] = f
-	return f, true
 }
 
 func (s *service) dropFlight(bagID string, flight *headerFlight) {
