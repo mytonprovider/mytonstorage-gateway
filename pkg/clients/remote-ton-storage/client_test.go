@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -58,6 +59,47 @@ func TestGetTorrentParallelLoadOnce(t *testing.T) {
 	}
 	if got := calls.Load(); got != 1 {
 		t.Fatalf("loadTorrent calls = %d, want 1", got)
+	}
+}
+
+func TestGetTorrentParallelLoadOnceAfterSuccess(t *testing.T) {
+	const (
+		rounds = 3000
+		n      = 8
+		repeat = 20
+	)
+
+	for range rounds {
+		var calls atomic.Int32
+		var c *client
+		c = newTestClient(func(context.Context, string) (*tonstorage.Torrent, tonstorage.TorrentDownloader, error) {
+			calls.Add(1)
+			torrent := &tonstorage.Torrent{}
+			c.bagsCache.Set("bag", torrent, nil)
+			return torrent, nil, nil
+		})
+
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for range n {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				for range repeat {
+					if _, _, err := c.getTorrent(context.Background(), "bag"); err != nil {
+						t.Errorf("getTorrent: %v", err)
+						return
+					}
+				}
+			}()
+		}
+		close(start)
+		wg.Wait()
+
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("loadTorrent calls = %d, want 1", got)
+		}
 	}
 }
 
