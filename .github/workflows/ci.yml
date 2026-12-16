@@ -19,11 +19,8 @@ jobs:
           go-version: "1.26.x"
           cache-dependency-path: go.sum
 
-      # Flaky until fixed, then drop -skip: getTorrent and ensureBagInStorage start a second load
-      # when the first one ends between the cache check and the flight lookup; the limiter key
-      # from c.IP() points into the reused request buffer.
       - name: Unit tests
-        run: go test ./... -count=1 -skip '^(TestGetTorrentParallelLoadOnce|TestGetPathInfoParallelEnsureOnce|TestLimiterSeparatesClientsByXRealIP)$'
+        run: go test ./... -count=1
 
       - name: Build gateway
         run: |
