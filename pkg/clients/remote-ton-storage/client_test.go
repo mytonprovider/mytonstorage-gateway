@@ -13,15 +13,15 @@ import (
 	tonstorage "github.com/xssnick/tonutils-storage/storage"
 )
 
-func newTestClient(load func(context.Context, string) (*tonstorage.Torrent, tonstorage.TorrentDownloader, error)) *client {
+func newTestClient(load func(context.Context, string) (*tonstorage.Torrent, error)) *client {
 	return &client{
-		bagsCache:         NewBagsCache(8),
-		loadTorrent:       load,
-		downloaderTimeout: time.Second,
-		torrentFailTTL:    time.Hour,
-		flights:           make(map[string]*torrentFlight),
-		failUntil:         make(map[string]torrentFail),
-		store:             NewVirtualStorage(),
+		bagsCache:      NewBagsCache(8),
+		loadTorrent:    load,
+		headerTimeout:  time.Second,
+		torrentFailTTL: time.Hour,
+		flights:        make(map[string]*torrentFlight),
+		failUntil:      make(map[string]torrentFail),
+		store:          NewVirtualStorage(),
 	}
 }
 
@@ -30,19 +30,19 @@ func TestGetTorrentParallelLoadOnce(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})
 
-	c := newTestClient(func(context.Context, string) (*tonstorage.Torrent, tonstorage.TorrentDownloader, error) {
+	c := newTestClient(func(context.Context, string) (*tonstorage.Torrent, error) {
 		if calls.Add(1) == 1 {
 			close(started)
 		}
 		<-release
-		return nil, nil, ErrTimeout
+		return nil, ErrTimeout
 	})
 
 	const n = 8
 	errCh := make(chan error, n)
 	for range n {
 		go func() {
-			_, _, err := c.getTorrent(context.Background(), "bag")
+			_, err := c.getTorrent(context.Background(), "bag")
 			errCh <- err
 		}()
 	}
@@ -74,11 +74,11 @@ func TestGetTorrentParallelLoadOnceAfterSuccess(t *testing.T) {
 	for range rounds {
 		var calls atomic.Int32
 		var c *client
-		c = newTestClient(func(context.Context, string) (*tonstorage.Torrent, tonstorage.TorrentDownloader, error) {
+		c = newTestClient(func(context.Context, string) (*tonstorage.Torrent, error) {
 			calls.Add(1)
 			torrent := &tonstorage.Torrent{}
-			c.bagsCache.Set("bag", torrent, nil)
-			return torrent, nil, nil
+			c.bagsCache.Set("bag", torrent)
+			return torrent, nil
 		})
 
 		var wg sync.WaitGroup
@@ -89,7 +89,7 @@ func TestGetTorrentParallelLoadOnceAfterSuccess(t *testing.T) {
 				defer wg.Done()
 				<-start
 				for range repeat {
-					if _, _, err := c.getTorrent(context.Background(), "bag"); err != nil {
+					if _, err := c.getTorrent(context.Background(), "bag"); err != nil {
 						t.Errorf("getTorrent: %v", err)
 						return
 					}
@@ -107,19 +107,19 @@ func TestGetTorrentParallelLoadOnceAfterSuccess(t *testing.T) {
 
 func TestGetTorrentFailCacheSkipsLoad(t *testing.T) {
 	var calls atomic.Int32
-	c := newTestClient(func(context.Context, string) (*tonstorage.Torrent, tonstorage.TorrentDownloader, error) {
+	c := newTestClient(func(context.Context, string) (*tonstorage.Torrent, error) {
 		calls.Add(1)
-		return nil, nil, ErrTimeout
+		return nil, ErrTimeout
 	})
 
-	if _, _, err := c.getTorrent(context.Background(), "bag"); err != ErrTimeout {
+	if _, err := c.getTorrent(context.Background(), "bag"); err != ErrTimeout {
 		t.Fatalf("first getTorrent: %v", err)
 	}
 	if got := calls.Load(); got != 1 {
 		t.Fatalf("calls after first = %d, want 1", got)
 	}
 
-	if _, _, err := c.getTorrent(context.Background(), "bag"); err != ErrTimeout {
+	if _, err := c.getTorrent(context.Background(), "bag"); err != ErrTimeout {
 		t.Fatalf("second getTorrent: %v", err)
 	}
 	if got := calls.Load(); got != 1 {
@@ -131,18 +131,18 @@ func TestGetTorrentCanceledWaiterDoesNotAbortFlight(t *testing.T) {
 	var calls atomic.Int32
 	started := make(chan struct{})
 	release := make(chan struct{})
-	c := newTestClient(func(context.Context, string) (*tonstorage.Torrent, tonstorage.TorrentDownloader, error) {
+	c := newTestClient(func(context.Context, string) (*tonstorage.Torrent, error) {
 		if calls.Add(1) == 1 {
 			close(started)
 		}
 		<-release
-		return nil, nil, ErrTimeout
+		return nil, ErrTimeout
 	})
 
 	waiterCtx, cancelWaiter := context.WithCancel(context.Background())
 	waiterDone := make(chan error, 1)
 	go func() {
-		_, _, err := c.getTorrent(waiterCtx, "bag")
+		_, err := c.getTorrent(waiterCtx, "bag")
 		waiterDone <- err
 	}()
 
@@ -154,7 +154,7 @@ func TestGetTorrentCanceledWaiterDoesNotAbortFlight(t *testing.T) {
 
 	followerDone := make(chan error, 1)
 	go func() {
-		_, _, err := c.getTorrent(context.Background(), "bag")
+		_, err := c.getTorrent(context.Background(), "bag")
 		followerDone <- err
 	}()
 
@@ -186,14 +186,14 @@ func TestGetTorrentCanceledWaiterDoesNotAbortFlight(t *testing.T) {
 
 func TestFailedTorrentLeavesStore(t *testing.T) {
 	var c *client
-	c = newTestClient(func(context.Context, string) (*tonstorage.Torrent, tonstorage.TorrentDownloader, error) {
+	c = newTestClient(func(context.Context, string) (*tonstorage.Torrent, error) {
 		torrent := tonstorage.NewTorrent("", c.store, nil)
 		torrent.BagID = make([]byte, 32)
 		_ = c.store.SetTorrent(torrent)
-		return torrent, nil, ErrTimeout
+		return torrent, ErrTimeout
 	})
 
-	if _, _, err := c.getTorrent(context.Background(), "bag"); err != ErrTimeout {
+	if _, err := c.getTorrent(context.Background(), "bag"); err != ErrTimeout {
 		t.Fatalf("getTorrent: %v", err)
 	}
 	deadline := time.Now().Add(2 * time.Second)
@@ -207,8 +207,8 @@ func TestFailedTorrentLeavesStore(t *testing.T) {
 
 func TestTakeIdleKeepsTouched(t *testing.T) {
 	bc := NewBagsCache(8)
-	bc.Set("idle", &tonstorage.Torrent{}, nil)
-	bc.Set("used", &tonstorage.Torrent{}, nil)
+	bc.Set("idle", &tonstorage.Torrent{})
+	bc.Set("used", &tonstorage.Torrent{})
 	bc.cache["idle"].lastUsed = time.Now().Add(-time.Hour)
 	bc.cache["used"].lastUsed = time.Now().Add(-time.Hour)
 	bc.Touch("used")
@@ -216,21 +216,12 @@ func TestTakeIdleKeepsTouched(t *testing.T) {
 	if idle := bc.TakeIdle(time.Minute); len(idle) != 1 {
 		t.Fatalf("idle entries = %d, want 1", len(idle))
 	}
-	if _, _, ok := bc.Get("idle"); ok {
+	if _, ok := bc.Get("idle"); ok {
 		t.Fatal("idle entry is still cached")
 	}
-	if _, _, ok := bc.Get("used"); !ok {
+	if _, ok := bc.Get("used"); !ok {
 		t.Fatal("touched entry was taken")
 	}
-}
-
-type closeCountingDownloader struct {
-	tonstorage.TorrentDownloader
-	closed atomic.Int32
-}
-
-func (d *closeCountingDownloader) Close() {
-	d.closed.Add(1)
 }
 
 func TestReleaseStopsAndForgetsTorrent(t *testing.T) {
@@ -241,19 +232,40 @@ func TestReleaseStopsAndForgetsTorrent(t *testing.T) {
 	if err := torrent.Start(true, false, false); err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	downloader := &closeCountingDownloader{}
-	c.bagsCache.Set("bag", torrent, downloader)
+	c.bagsCache.Set("bag", torrent)
 
 	c.releaseTorrents(c.bagsCache.TakeIdle(0))
 
-	if downloader.closed.Load() != 1 {
-		t.Fatal("downloader was not closed")
-	}
 	if active, _ := torrent.IsActive(); active {
 		t.Fatal("torrent is still active")
 	}
 	if got := c.store.GetAll(); len(got) != 0 {
 		t.Fatalf("torrents left in the store = %d, want 0", len(got))
+	}
+}
+
+func TestWaitHeader(t *testing.T) {
+	for _, withHeader := range []bool{false, true} {
+		torrent := tonstorage.NewTorrent("", NewVirtualStorage(), nil)
+		torrent.BagID = make([]byte, 32)
+		if withHeader {
+			torrent.Header = &tonstorage.TorrentHeader{}
+		}
+		if err := torrent.Start(true, false, false); err != nil {
+			t.Fatalf("start: %v", err)
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		err := waitHeader(ctx, torrent)
+		cancel()
+		torrent.Stop()
+
+		if withHeader && err != nil {
+			t.Fatalf("header loaded: %v", err)
+		}
+		if !withHeader && !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("no header: %v", err)
+		}
 	}
 }
 
@@ -268,8 +280,8 @@ func TestStreamEmptyFileAtBagEnd(t *testing.T) {
 		DataIndex:     []uint64{0},
 		Names:         []byte("a"),
 	}
-	c := newTestClient(func(context.Context, string) (*tonstorage.Torrent, tonstorage.TorrentDownloader, error) {
-		return torrent, nil, nil
+	c := newTestClient(func(context.Context, string) (*tonstorage.Torrent, error) {
+		return torrent, nil
 	})
 
 	fs, err := c.StreamFile(context.Background(), "bag", "a")

@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strings"
 	"sync"
 	"time"
 
@@ -48,10 +47,9 @@ type FileStream struct {
 }
 
 type torrentFlight struct {
-	done       chan struct{}
-	torrent    *tonstorage.Torrent
-	downloader tonstorage.TorrentDownloader
-	err        error
+	done    chan struct{}
+	torrent *tonstorage.Torrent
+	err     error
 }
 
 type torrentFail struct {
@@ -66,13 +64,13 @@ type client struct {
 
 	bagsCache *BagsCache
 
-	loadTorrent       func(ctx context.Context, bagID string) (*tonstorage.Torrent, tonstorage.TorrentDownloader, error)
-	downloaderTimeout time.Duration
-	torrentFailTTL    time.Duration
-	flightMu          sync.Mutex
-	flights           map[string]*torrentFlight
-	failMu            sync.Mutex
-	failUntil         map[string]torrentFail
+	loadTorrent    func(ctx context.Context, bagID string) (*tonstorage.Torrent, error)
+	headerTimeout  time.Duration
+	torrentFailTTL time.Duration
+	flightMu       sync.Mutex
+	flights        map[string]*torrentFlight
+	failMu         sync.Mutex
+	failUntil      map[string]torrentFail
 
 	metrics *RemoteTONStorageMetrics
 
@@ -88,7 +86,7 @@ type client struct {
 
 func (c *client) StreamFile(ctx context.Context, bagID, path string) (FileStream, error) {
 	start := time.Now()
-	torrent, _, err := c.getTorrent(ctx, bagID)
+	torrent, err := c.getTorrent(ctx, bagID)
 	if err != nil {
 		if errors.Is(err, ErrTimeout) && torrent != nil {
 			peers := torrent.GetPeers()
@@ -215,7 +213,7 @@ func (c *client) ListFiles(ctx context.Context, bagID string) (info BagInfo, err
 		}
 	}()
 
-	torrent, _, err := c.getTorrent(ctx, bagID)
+	torrent, err := c.getTorrent(ctx, bagID)
 	if err != nil {
 		if errors.Is(err, ErrTimeout) && torrent != nil {
 			peers := torrent.GetPeers()
@@ -272,17 +270,17 @@ func (c *client) Close() {
 	}
 }
 
-func (c *client) getTorrent(ctx context.Context, bagID string) (torrent *tonstorage.Torrent, downloader tonstorage.TorrentDownloader, err error) {
+func (c *client) getTorrent(ctx context.Context, bagID string) (*tonstorage.Torrent, error) {
 	// One lock for the checks and the flight lookup: a flight that finishes in between would be missed.
 	c.flightMu.Lock()
-	if t, d, ok := c.bagsCache.Get(bagID); ok {
+	if t, ok := c.bagsCache.Get(bagID); ok {
 		c.flightMu.Unlock()
-		return t, d, nil
+		return t, nil
 	}
 
 	if failErr, ok := c.torrentRecentlyFailed(bagID); ok {
 		c.flightMu.Unlock()
-		return nil, nil, failErr
+		return nil, failErr
 	}
 
 	flight, running := c.flights[bagID]
@@ -295,14 +293,14 @@ func (c *client) getTorrent(ctx context.Context, bagID string) (torrent *tonstor
 
 	select {
 	case <-ctx.Done():
-		return nil, nil, ctx.Err()
+		return nil, ctx.Err()
 	case <-flight.done:
-		return flight.torrent, flight.downloader, flight.err
+		return flight.torrent, flight.err
 	}
 }
 
 func (c *client) runTorrentFlight(flight *torrentFlight, bagID string) {
-	loadCtx, cancel := context.WithTimeout(context.Background(), c.downloaderTimeout)
+	loadCtx, cancel := context.WithTimeout(context.Background(), c.headerTimeout)
 	defer cancel()
 
 	load := c.loadTorrent
@@ -310,9 +308,8 @@ func (c *client) runTorrentFlight(flight *torrentFlight, bagID string) {
 		load = c.doLoadTorrent
 	}
 
-	t, d, err := load(loadCtx, bagID)
+	t, err := load(loadCtx, bagID)
 	flight.torrent = t
-	flight.downloader = d
 	flight.err = err
 	if err != nil {
 		c.rememberTorrentFail(bagID, err)
@@ -337,12 +334,9 @@ func (c *client) cleaner(ctx context.Context) {
 	}
 }
 
-func (c *client) releaseTorrents(entries []*torrentCacheEntry) {
-	for _, entry := range entries {
-		if entry.downloader != nil {
-			entry.downloader.Close()
-		}
-		c.forgetTorrent(entry.torrent)
+func (c *client) releaseTorrents(torrents []*tonstorage.Torrent) {
+	for _, t := range torrents {
+		c.forgetTorrent(t)
 	}
 }
 
@@ -385,7 +379,7 @@ func (c *client) rememberTorrentFail(bagID string, err error) {
 	}
 }
 
-func (c *client) doLoadTorrent(ctx context.Context, bagID string) (torrent *tonstorage.Torrent, downloader tonstorage.TorrentDownloader, err error) {
+func (c *client) doLoadTorrent(ctx context.Context, bagID string) (torrent *tonstorage.Torrent, err error) {
 	id, err := hex.DecodeString(bagID)
 	if err != nil {
 		err = fmt.Errorf("invalid bag id hex: %w", err)
@@ -397,49 +391,44 @@ func (c *client) doLoadTorrent(ctx context.Context, bagID string) (torrent *tons
 	_ = c.store.SetTorrent(torrent)
 
 	if err = torrent.Start(true, false, false); err != nil {
-		torrent.Stop()
 		err = fmt.Errorf("failed to start torrent: %w", err)
 		return
 	}
 
-	timeoutCtx, cancel := context.WithTimeout(ctx, c.downloaderTimeout)
-	defer cancel()
-
-	dStart := time.Now()
-	downloader, err = c.conn.CreateDownloader(timeoutCtx, torrent)
-	if err != nil {
-		torrent.Stop()
-		if errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "timeout") {
-			err = ErrTimeout
-			if c.metrics != nil {
-				c.metrics.downloaderCreations.WithLabelValues("timeout").Inc()
-				c.metrics.downloaderCreationDuration.WithLabelValues("timeout").Observe(time.Since(dStart).Seconds())
-			}
-			return
-		}
+	hStart := time.Now()
+	if waitHeader(ctx, torrent) != nil {
+		err = ErrTimeout
 		if c.metrics != nil {
-			c.metrics.downloaderCreations.WithLabelValues("error").Inc()
-			c.metrics.downloaderCreationDuration.WithLabelValues("error").Observe(time.Since(dStart).Seconds())
+			c.metrics.downloaderCreations.WithLabelValues("timeout").Inc()
+			c.metrics.downloaderCreationDuration.WithLabelValues("timeout").Observe(time.Since(hStart).Seconds())
 		}
-		err = fmt.Errorf("failed to create downloader: %w", err)
 		return
 	}
 	if c.metrics != nil {
 		c.metrics.downloaderCreations.WithLabelValues("success").Inc()
-		c.metrics.downloaderCreationDuration.WithLabelValues("success").Observe(time.Since(dStart).Seconds())
+		c.metrics.downloaderCreationDuration.WithLabelValues("success").Observe(time.Since(hStart).Seconds())
 	}
 
-	if torrent.Header == nil || torrent.Info == nil {
-		torrent.Stop()
-		err = fmt.Errorf("torrent header or info not loaded")
-		return
-	}
-
-	if evicted := c.bagsCache.Set(bagID, torrent, downloader); len(evicted) > 0 {
+	if evicted := c.bagsCache.Set(bagID, torrent); len(evicted) > 0 {
 		go c.releaseTorrents(evicted)
 	}
 
 	return
+}
+
+// IsActive's second value is activeUpload && Header != nil, so after Start(true, ...) it reports a loaded header.
+func waitHeader(ctx context.Context, t *tonstorage.Torrent) error {
+	for {
+		if _, headerLoaded := t.IsActive(); headerLoaded {
+			return nil
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 }
 
 func NewClient(ctx context.Context, configURL string, cache *BagsCache, metrics *RemoteTONStorageMetrics) (Client, error) {
@@ -505,21 +494,21 @@ func NewClient(ctx context.Context, configURL string, cache *BagsCache, metrics 
 
 	cleanerCtx, stopCleaner := context.WithCancel(context.Background())
 	c := &client{
-		bagsCache:         cache,
-		netMgr:            netMgr,
-		dhtGateway:        dhtGateway,
-		dhtClient:         dhtClient,
-		storageKey:        storageKey,
-		storageGate:       storageGate,
-		srv:               srv,
-		conn:              conn,
-		store:             store,
-		metrics:           metrics,
-		downloaderTimeout: constants.RemoteDownloaderTimeout,
-		torrentFailTTL:    constants.RemoteTorrentFailCacheTTL,
-		flights:           make(map[string]*torrentFlight),
-		failUntil:         make(map[string]torrentFail),
-		stopCleaner:       stopCleaner,
+		bagsCache:      cache,
+		netMgr:         netMgr,
+		dhtGateway:     dhtGateway,
+		dhtClient:      dhtClient,
+		storageKey:     storageKey,
+		storageGate:    storageGate,
+		srv:            srv,
+		conn:           conn,
+		store:          store,
+		metrics:        metrics,
+		headerTimeout:  constants.RemoteHeaderLoadTimeout,
+		torrentFailTTL: constants.RemoteTorrentFailCacheTTL,
+		flights:        make(map[string]*torrentFlight),
+		failUntil:      make(map[string]torrentFail),
+		stopCleaner:    stopCleaner,
 	}
 	go c.cleaner(cleanerCtx)
 

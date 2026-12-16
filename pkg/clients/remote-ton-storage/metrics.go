@@ -55,13 +55,13 @@ func NewRemoteTONStorageMetrics(namespace, subsystem string) *RemoteTONStorageMe
 			Namespace: namespace,
 			Subsystem: subsystem,
 			Name:      "downloader_creations_total",
-			Help:      "Downloader creations result count.",
+			Help:      "Bag header loads result count.",
 		}, []string{"result"}),
 		downloaderCreationDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Namespace: namespace,
 			Subsystem: subsystem,
 			Name:      "downloader_creation_duration_seconds",
-			Help:      "Downloader creation latency.",
+			Help:      "Bag header load latency.",
 			Buckets:   []float64{0.05, 0.1, 0.25, 0.5, 1, 2, 3, 5, 8, 12, 20},
 		}, []string{"result"}),
 

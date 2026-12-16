@@ -13,10 +13,8 @@ type BagsCacheConfig struct {
 }
 
 type torrentCacheEntry struct {
-	torrent    *tonstorage.Torrent
-	downloader tonstorage.TorrentDownloader
-	bagSize    uint64
-	lastUsed   time.Time
+	torrent  *tonstorage.Torrent
+	lastUsed time.Time
 }
 
 type BagsCache struct {
@@ -26,7 +24,7 @@ type BagsCache struct {
 	metrics *RemoteTONStorageMetrics
 }
 
-func (bc *BagsCache) Get(bagID string) (*tonstorage.Torrent, tonstorage.TorrentDownloader, bool) {
+func (bc *BagsCache) Get(bagID string) (*tonstorage.Torrent, bool) {
 	bc.mutex.Lock()
 	defer bc.mutex.Unlock()
 
@@ -35,7 +33,7 @@ func (bc *BagsCache) Get(bagID string) (*tonstorage.Torrent, tonstorage.TorrentD
 		if bc.metrics != nil {
 			bc.metrics.cacheMisses.Inc()
 		}
-		return nil, nil, false
+		return nil, false
 	}
 
 	if bc.metrics != nil {
@@ -43,7 +41,7 @@ func (bc *BagsCache) Get(bagID string) (*tonstorage.Torrent, tonstorage.TorrentD
 	}
 
 	entry.lastUsed = time.Now()
-	return entry.torrent, entry.downloader, true
+	return entry.torrent, true
 }
 
 func (bc *BagsCache) Touch(bagID string) {
@@ -55,20 +53,13 @@ func (bc *BagsCache) Touch(bagID string) {
 	}
 }
 
-func (bc *BagsCache) Set(bagID string, torrent *tonstorage.Torrent, downloader tonstorage.TorrentDownloader) (evicted []*torrentCacheEntry) {
+func (bc *BagsCache) Set(bagID string, torrent *tonstorage.Torrent) (evicted []*tonstorage.Torrent) {
 	bc.mutex.Lock()
 	defer bc.mutex.Unlock()
 
-	var bagSize uint64
-	if torrent.Info != nil {
-		bagSize = torrent.Info.FileSize
-	}
-
 	entry := &torrentCacheEntry{
-		torrent:    torrent,
-		downloader: downloader,
-		bagSize:    bagSize,
-		lastUsed:   time.Now(),
+		torrent:  torrent,
+		lastUsed: time.Now(),
 	}
 	if bc.metrics != nil {
 		bc.metrics.cacheHits.Inc()
@@ -76,8 +67,8 @@ func (bc *BagsCache) Set(bagID string, torrent *tonstorage.Torrent, downloader t
 
 	bc.cache[strings.ToLower(bagID)] = entry
 
-	for e := bc.freeUnsafe(); e != nil; e = bc.freeUnsafe() {
-		evicted = append(evicted, e)
+	for t := bc.freeUnsafe(); t != nil; t = bc.freeUnsafe() {
+		evicted = append(evicted, t)
 	}
 
 	if bc.metrics != nil {
@@ -86,13 +77,13 @@ func (bc *BagsCache) Set(bagID string, torrent *tonstorage.Torrent, downloader t
 	return
 }
 
-func (bc *BagsCache) TakeIdle(maxIdle time.Duration) (idle []*torrentCacheEntry) {
+func (bc *BagsCache) TakeIdle(maxIdle time.Duration) (idle []*tonstorage.Torrent) {
 	bc.mutex.Lock()
 	defer bc.mutex.Unlock()
 
 	for bagID, entry := range bc.cache {
 		if time.Since(entry.lastUsed) > maxIdle {
-			idle = append(idle, entry)
+			idle = append(idle, entry.torrent)
 			delete(bc.cache, bagID)
 		}
 	}
@@ -103,26 +94,7 @@ func (bc *BagsCache) TakeIdle(maxIdle time.Duration) (idle []*torrentCacheEntry)
 	return
 }
 
-func (bc *BagsCache) Clear() {
-	bc.mutex.Lock()
-	defer bc.mutex.Unlock()
-
-	for _, entry := range bc.cache {
-		if entry.downloader != nil {
-			if bc.metrics != nil {
-				bc.metrics.cacheHits.Inc()
-			}
-			entry.downloader.Close()
-		}
-	}
-
-	bc.cache = make(map[string]*torrentCacheEntry, bc.config.MaxCacheEntries)
-	if bc.metrics != nil {
-		bc.metrics.activeTorrents.Set(0)
-	}
-}
-
-func (bc *BagsCache) freeUnsafe() (evicted *torrentCacheEntry) {
+func (bc *BagsCache) freeUnsafe() (evicted *tonstorage.Torrent) {
 	if len(bc.cache) > bc.config.MaxCacheEntries {
 		var oldestBagID string
 		oldestTime := time.Now()
@@ -135,7 +107,7 @@ func (bc *BagsCache) freeUnsafe() (evicted *torrentCacheEntry) {
 		}
 
 		if oldestBagID != "" {
-			evicted = bc.cache[oldestBagID]
+			evicted = bc.cache[oldestBagID].torrent
 			delete(bc.cache, oldestBagID)
 			if bc.metrics != nil {
 				bc.metrics.cacheEvicts.Inc()
