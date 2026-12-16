@@ -261,18 +261,25 @@ func (c *client) Close() {
 }
 
 func (c *client) getTorrent(ctx context.Context, bagID string) (torrent *tonstorage.Torrent, downloader tonstorage.TorrentDownloader, err error) {
+	// One lock for the checks and the flight lookup: a flight that finishes in between would be missed.
+	c.flightMu.Lock()
 	if t, d, ok := c.bagsCache.Get(bagID); ok {
+		c.flightMu.Unlock()
 		return t, d, nil
 	}
 
 	if failErr, ok := c.torrentRecentlyFailed(bagID); ok {
+		c.flightMu.Unlock()
 		return nil, nil, failErr
 	}
 
-	flight, leader := c.getOrStartTorrentFlight(bagID)
-	if leader {
+	flight, running := c.flights[bagID]
+	if !running {
+		flight = &torrentFlight{done: make(chan struct{})}
+		c.flights[bagID] = flight
 		go c.runTorrentFlight(flight, bagID)
 	}
+	c.flightMu.Unlock()
 
 	select {
 	case <-ctx.Done():
@@ -300,19 +307,6 @@ func (c *client) runTorrentFlight(flight *torrentFlight, bagID string) {
 	}
 	close(flight.done)
 	c.dropTorrentFlight(bagID, flight)
-}
-
-func (c *client) getOrStartTorrentFlight(bagID string) (*torrentFlight, bool) {
-	c.flightMu.Lock()
-	defer c.flightMu.Unlock()
-
-	if f, ok := c.flights[bagID]; ok {
-		return f, false
-	}
-
-	f := &torrentFlight{done: make(chan struct{})}
-	c.flights[bagID] = f
-	return f, true
 }
 
 func (c *client) dropTorrentFlight(bagID string, flight *torrentFlight) {
