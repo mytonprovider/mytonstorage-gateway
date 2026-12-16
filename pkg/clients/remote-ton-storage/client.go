@@ -88,7 +88,7 @@ type client struct {
 
 func (c *client) StreamFile(ctx context.Context, bagID, path string) (FileStream, error) {
 	start := time.Now()
-	torrent, downloader, err := c.getTorrent(ctx, bagID)
+	torrent, _, err := c.getTorrent(ctx, bagID)
 	if err != nil {
 		if errors.Is(err, ErrTimeout) && torrent != nil {
 			peers := torrent.GetPeers()
@@ -111,16 +111,10 @@ func (c *client) StreamFile(ctx context.Context, bagID, path string) (FileStream
 		return FileStream{}, err
 	}
 
-	pieces := make([]uint32, 0, (fileInfo.ToPiece-fileInfo.FromPiece)+1)
-	for p := fileInfo.FromPiece; p <= fileInfo.ToPiece; p++ {
-		pieces = append(pieces, p)
-	}
-
 	// The caller cancels ctx when the handler returns, before fasthttp reads the body.
 	// Piece download must outlive that cancel and stop when the reader is closed.
 	dlCtx, stopDownload := pieceDownloadContext(ctx)
 
-	fetch := tonstorage.NewPreFetcher(dlCtx, torrent, downloader, func(event tonstorage.Event) {}, 64, pieces)
 	pr, pw := io.Pipe()
 
 	// metrics wrapping reader
@@ -139,6 +133,18 @@ func (c *client) StreamFile(ctx context.Context, bagID, path string) (FileStream
 	}
 
 	go func() {
+		// An empty file may point at a piece past the end of the bag that no peer has.
+		if fileInfo.Size == 0 {
+			_ = pw.Close()
+			return
+		}
+
+		// The prefetcher walks only this mask; the library sizes it the same way for the header.
+		pieces := make([]byte, fileInfo.ToPiece+1)
+		for p := fileInfo.FromPiece; p <= fileInfo.ToPiece; p++ {
+			pieces[p] = 1
+		}
+		fetch := tonstorage.NewPreFetcher(dlCtx, torrent, func(event tonstorage.Event) {}, 64, pieces)
 		defer fetch.Stop()
 		defer pw.Close()
 
@@ -151,7 +157,7 @@ func (c *client) StreamFile(ctx context.Context, bagID, path string) (FileStream
 			}
 
 			c.bagsCache.Touch(bagID)
-			data, _, err := fetch.Get(dlCtx, p)
+			data, _, err := fetch.WaitGet(dlCtx, p)
 			if err != nil {
 				_ = pw.CloseWithError(fmt.Errorf("failed to download piece %d: %w", p, err))
 				return
@@ -163,13 +169,13 @@ func (c *client) StreamFile(ctx context.Context, bagID, path string) (FileStream
 			if p == fileInfo.FromPiece {
 				part = part[fileInfo.FromPieceOffset:]
 			}
-			if len(part) == 0 {
-				continue
+			if len(part) > 0 {
+				if _, err = pw.Write(part); err != nil {
+					_ = pw.CloseWithError(err)
+					return
+				}
 			}
-			if _, err = pw.Write(part); err != nil {
-				_ = pw.CloseWithError(err)
-				return
-			}
+			fetch.Free(p)
 		}
 	}()
 

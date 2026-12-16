@@ -2,6 +2,7 @@ package remotetonstorage
 
 import (
 	"context"
+	"errors"
 	"io"
 	"strings"
 	"sync"
@@ -253,6 +254,45 @@ func TestReleaseStopsAndForgetsTorrent(t *testing.T) {
 	}
 	if got := c.store.GetAll(); len(got) != 0 {
 		t.Fatalf("torrents left in the store = %d, want 0", len(got))
+	}
+}
+
+func TestStreamEmptyFileAtBagEnd(t *testing.T) {
+	// The only file is empty and starts right after the header, at a piece the bag does not have.
+	torrent := tonstorage.NewTorrent("", NewVirtualStorage(), nil)
+	torrent.Info = &tonstorage.TorrentInfo{PieceSize: 128, FileSize: 128, HeaderSize: 128}
+	torrent.Header = &tonstorage.TorrentHeader{
+		FilesCount:    1,
+		TotalNameSize: 1,
+		NameIndex:     []uint64{1},
+		DataIndex:     []uint64{0},
+		Names:         []byte("a"),
+	}
+	c := newTestClient(func(context.Context, string) (*tonstorage.Torrent, tonstorage.TorrentDownloader, error) {
+		return torrent, nil, nil
+	})
+
+	fs, err := c.StreamFile(context.Background(), "bag", "a")
+	if err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	defer fs.FileStream.Close()
+
+	done := make(chan error, 1)
+	go func() {
+		data, err := io.ReadAll(fs.FileStream)
+		if err == nil && len(data) != 0 {
+			err = errors.New("empty file returned data")
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("read: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("empty file stream did not end")
 	}
 }
 

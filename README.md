@@ -17,7 +17,7 @@ This gateway service provides public access to files stored on TON Storage netwo
 
 ## Local development (Docker)
 
-**Requires:** [Docker](https://docs.docker.com/), [Task](https://taskfile.dev), Go 1.24+ (for local builds outside containers).
+**Requires:** [Docker](https://docs.docker.com/), [Task](https://taskfile.dev), Go 1.26+ (for local builds outside containers).
 
 Stack in containers: **PostgreSQL**, **tonutils-storage** (v1.5.1), **gateway**.
 
