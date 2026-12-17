@@ -132,7 +132,7 @@ func serveHTMLFile(c *fiber.Ctx, bagInfo private.FolderInfo) error {
 
 	if bagInfo.StreamFile != nil {
 		buf := make([]byte, bagInfo.StreamFile.Size)
-		_, err := bagInfo.StreamFile.FileStream.Read(buf)
+		_, err := io.ReadFull(bagInfo.StreamFile.FileStream, buf)
 		bagInfo.StreamFile.FileStream.Close()
 		if err != nil {
 			return errorHandler(c, err)

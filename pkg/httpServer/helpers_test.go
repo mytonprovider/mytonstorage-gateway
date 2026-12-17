@@ -3,9 +3,12 @@ package httpServer
 import (
 	"io"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gofiber/fiber/v2"
+
+	"mytonstorage-gateway/pkg/models/private"
 )
 
 func TestShouldServeLoadingShell(t *testing.T) {
@@ -84,5 +87,38 @@ func TestShouldServeLoadingShell(t *testing.T) {
 				t.Fatalf("shouldServeLoadingShell = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestServeHTMLFileReadsWholeStream(t *testing.T) {
+	first, second := "<p>first piece</p>", "<p>second piece</p>"
+	pr, pw := io.Pipe()
+	go func() {
+		// The remote client writes a file into the pipe piece by piece.
+		_, _ = pw.Write([]byte(first))
+		_, _ = pw.Write([]byte(second))
+		_ = pw.Close()
+	}()
+
+	app := fiber.New()
+	app.Get("/", func(c *fiber.Ctx) error {
+		return serveHTMLFile(c, private.FolderInfo{StreamFile: &private.StreamFile{
+			FileStream: pr,
+			Size:       uint64(len(first + second)),
+		}})
+	})
+
+	resp, err := app.Test(httptest.NewRequest(fiber.MethodGet, "/", nil))
+	if err != nil {
+		t.Fatalf("app.Test: %v", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read body: %v", err)
+	}
+
+	if !strings.Contains(string(body), "second piece") || strings.Contains(string(body), "\x00") {
+		t.Fatalf("page lost the second piece: %q", body)
 	}
 }
