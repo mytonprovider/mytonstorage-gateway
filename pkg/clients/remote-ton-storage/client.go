@@ -308,7 +308,13 @@ func (c *client) runTorrentFlight(flight *torrentFlight, bagID string) {
 		load = c.doLoadTorrent
 	}
 
+	if c.metrics != nil {
+		c.metrics.headerLoadsInFlight.Inc()
+	}
 	t, err := load(loadCtx, bagID)
+	if c.metrics != nil {
+		c.metrics.headerLoadsInFlight.Dec()
+	}
 	flight.torrent = t
 	flight.err = err
 	if err != nil {

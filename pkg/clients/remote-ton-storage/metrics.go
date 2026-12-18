@@ -13,6 +13,7 @@ type RemoteTONStorageMetrics struct {
 
 	downloaderCreations        *prometheus.CounterVec
 	downloaderCreationDuration *prometheus.HistogramVec
+	headerLoadsInFlight        prometheus.Gauge
 
 	listFilesReqs     *prometheus.CounterVec
 	listFilesDuration *prometheus.HistogramVec
@@ -64,6 +65,12 @@ func NewRemoteTONStorageMetrics(namespace, subsystem string) *RemoteTONStorageMe
 			Help:      "Bag header load latency.",
 			Buckets:   []float64{0.05, 0.1, 0.25, 0.5, 1, 2, 3, 5, 8, 12, 20},
 		}, []string{"result"}),
+		headerLoadsInFlight: prometheus.NewGauge(prometheus.GaugeOpts{
+			Namespace: namespace,
+			Subsystem: subsystem,
+			Name:      "header_loads_in_flight",
+			Help:      "Bag header loads waiting for the header.",
+		}),
 
 		listFilesReqs: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: namespace,
@@ -115,7 +122,7 @@ func NewRemoteTONStorageMetrics(namespace, subsystem string) *RemoteTONStorageMe
 
 	prometheus.MustRegister(
 		m.cacheHits, m.cacheMisses, m.cacheEvicts, m.activeTorrents,
-		m.downloaderCreations, m.downloaderCreationDuration,
+		m.downloaderCreations, m.downloaderCreationDuration, m.headerLoadsInFlight,
 		m.listFilesReqs, m.listFilesDuration,
 		m.streamFileReqs, m.streamFileDuration, m.streamFileTTFB, m.streamFileBytes, m.activeStreams,
 	)
