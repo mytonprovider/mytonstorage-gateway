@@ -493,7 +493,9 @@ func NewClient(ctx context.Context, configURL string, cache *BagsCache, metrics 
 	}
 
 	store := NewVirtualStorage()
-	srv := tonstorage.NewServer(dhtClient, storageGate, storageKey, false, 1)
+	// One number sizes three separate pools: DHT searches, peer address lookups and peer sessions. Slow peers hold
+	// session slots and new bags wait behind them: with 150 bags held, 20 stalled new header loads and 60 did not.
+	srv := tonstorage.NewServer(dhtClient, storageGate, storageKey, false, 60)
 	srv.SetStorage(store)
 	conn := tonstorage.NewConnector(srv)
 
