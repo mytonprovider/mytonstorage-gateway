@@ -128,6 +128,7 @@ func (c *client) StreamFile(ctx context.Context, bagID, path string) (FileStream
 		firstByteOnce: &firstByteOnce,
 		ttfbObserved:  false,
 		onClose:       stopDownload,
+		size:          fileInfo.Size,
 	}
 
 	go func() {
