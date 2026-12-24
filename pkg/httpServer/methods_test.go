@@ -253,3 +253,21 @@ func TestServeFileLocal(t *testing.T) {
 		t.Fatalf("content length %d, read %d bytes, err %v, want %d bytes", resp.ContentLength, len(body), err, len(file))
 	}
 }
+
+func TestServeFileStatError(t *testing.T) {
+	notDir := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(notDir, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app := fiber.New(fiber.Config{DisableStartupMessage: true})
+	serveLocal(app, filepath.Join(notDir, "child"))
+
+	resp, err := http.Get("http://" + listen(t, app))
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != fiber.StatusInternalServerError {
+		t.Fatalf("status %d, want 500", resp.StatusCode)
+	}
+}

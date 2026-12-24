@@ -343,6 +343,9 @@ func (h *handler) serveFile(c *fiber.Ctx, bagInfo private.FolderInfo, ct htmlTem
 		if errors.Is(err, os.ErrNotExist) {
 			return errorHandler(c, fiber.NewError(fiber.StatusNotFound, "file not found"))
 		}
+		if err != nil {
+			return errorHandler(c, fiber.NewError(fiber.StatusInternalServerError, ""))
+		}
 
 		if int(f.Size()) > constants.MaxFileServeSize {
 			return errorHandler(c, fiber.NewError(fiber.StatusRequestEntityTooLarge, "file too large, use https://github.com/xssnick/TON-Torrent"))
