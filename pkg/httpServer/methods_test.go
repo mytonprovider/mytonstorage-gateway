@@ -1,18 +1,28 @@
 package httpServer
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
+	"net"
+	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/iotest"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
 
 	"mytonstorage-gateway/pkg/models"
 	v1 "mytonstorage-gateway/pkg/models/api/v1"
 	"mytonstorage-gateway/pkg/models/private"
+	htmlTemplates "mytonstorage-gateway/pkg/templates"
 )
 
 type fakeFiles struct {
@@ -115,5 +125,131 @@ func TestUpdateBanStatusChecksBagID(t *testing.T) {
 				t.Fatalf("UpdateBanStatus got %+v, want bag id %s", reports.statuses, tc.want)
 			}
 		})
+	}
+}
+
+type closeCounter struct {
+	io.Reader
+	closed atomic.Int32
+}
+
+func (c *closeCounter) Close() error {
+	c.closed.Add(1)
+	return nil
+}
+
+// listen serves app on a real connection: app.Test reads the body from memory and hides how the connection ends.
+func listen(t *testing.T, app *fiber.App) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	go func() { _ = app.Listener(ln) }()
+	t.Cleanup(func() { _ = app.Shutdown() })
+	return ln.Addr().String()
+}
+
+func serveStream(app *fiber.App, src io.ReadCloser, size int) {
+	app.Get("/", func(c *fiber.Ctx) error {
+		return (&handler{}).serveFile(c, private.FolderInfo{StreamFile: &private.StreamFile{
+			FileStream: src,
+			Size:       uint64(size),
+		}}, htmlTemplates.ContentType{Value: "application/octet-stream"})
+	})
+}
+
+func waitClosed(t *testing.T, src *closeCounter) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); src.closed.Load() == 0; {
+		if time.Now().After(deadline) {
+			t.Fatal("stream was not closed")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestServeFileStream(t *testing.T) {
+	file := bytes.Repeat([]byte("0123456789abcdef"), 1<<16)
+	cases := []struct {
+		name    string
+		src     io.Reader
+		size    int
+		want    []byte
+		wantErr bool
+	}{
+		{name: "whole file", src: bytes.NewReader(file), size: len(file), want: file},
+		{name: "empty file", src: bytes.NewReader(nil), size: 0, want: []byte{}},
+		{name: "peer lost mid-file", src: io.MultiReader(bytes.NewReader(file[:1<<18]), iotest.ErrReader(errors.New("lost peer"))), size: len(file), wantErr: true},
+		{name: "stream ends short", src: bytes.NewReader(file[:1<<18]), size: len(file), wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			src := &closeCounter{Reader: tc.src}
+			app := fiber.New(fiber.Config{DisableStartupMessage: true})
+			serveStream(app, src, tc.size)
+
+			resp, err := http.Get("http://" + listen(t, app))
+			if err != nil {
+				t.Fatalf("get: %v", err)
+			}
+			body, err := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+
+			if resp.StatusCode != fiber.StatusOK || resp.ContentLength != int64(tc.size) {
+				t.Fatalf("status %d, content length %d, want 200 and %d", resp.StatusCode, resp.ContentLength, tc.size)
+			}
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("cut file of %d bytes looked whole to the client", len(body))
+				}
+			} else if err != nil || !bytes.Equal(body, tc.want) {
+				t.Fatalf("read %d bytes, err %v, want %d bytes", len(body), err, len(tc.want))
+			}
+			waitClosed(t, src)
+		})
+	}
+}
+
+func TestServeFileHeadClosesStream(t *testing.T) {
+	src := &closeCounter{Reader: bytes.NewReader(make([]byte, 1<<20))}
+	app := fiber.New(fiber.Config{DisableStartupMessage: true})
+	serveStream(app, src, 1<<20)
+
+	resp, err := http.Head("http://" + listen(t, app))
+	if err != nil {
+		t.Fatalf("head: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != fiber.StatusOK || resp.ContentLength != 1<<20 {
+		t.Fatalf("status %d, content length %d, want 200 and %d", resp.StatusCode, resp.ContentLength, 1<<20)
+	}
+	waitClosed(t, src)
+}
+
+func serveLocal(app *fiber.App, path string) {
+	app.Get("/", func(c *fiber.Ctx) error {
+		return (&handler{}).serveFile(c, private.FolderInfo{SingleFilePath: path},
+			htmlTemplates.ContentType{Value: "application/octet-stream"})
+	})
+}
+
+func TestServeFileLocal(t *testing.T) {
+	file := bytes.Repeat([]byte("0123456789abcdef"), 1<<16)
+	path := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(path, file, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app := fiber.New(fiber.Config{DisableStartupMessage: true})
+	serveLocal(app, path)
+
+	resp, err := http.Get("http://" + listen(t, app))
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil || resp.ContentLength != int64(len(file)) || !bytes.Equal(body, file) {
+		t.Fatalf("content length %d, read %d bytes, err %v, want %d bytes", resp.ContentLength, len(body), err, len(file))
 	}
 }

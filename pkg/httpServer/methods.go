@@ -336,7 +336,8 @@ func (h *handler) serveFile(c *fiber.Ctx, bagInfo private.FolderInfo, ct htmlTem
 
 	if bagInfo.StreamFile != nil {
 		// Size check is done before on service layer
-		return streamWithDeadline(c, bagInfo.StreamFile.FileStream, int(bagInfo.StreamFile.Size))
+		// With a known size fasthttp drops the connection when the stream ends short, so the client sees the cut.
+		return c.SendStream(bagInfo.StreamFile.FileStream, int(bagInfo.StreamFile.Size))
 	} else if bagInfo.SingleFilePath != "" {
 		f, err := os.Stat(bagInfo.SingleFilePath)
 		if errors.Is(err, os.ErrNotExist) {
@@ -350,7 +351,7 @@ func (h *handler) serveFile(c *fiber.Ctx, bagInfo private.FolderInfo, ct htmlTem
 		if err != nil {
 			return errorHandler(c, fiber.NewError(fiber.StatusInternalServerError, ""))
 		}
-		return streamWithDeadline(c, file, int(f.Size()))
+		return c.SendStream(file, int(f.Size()))
 	}
 
 	return errorHandler(c, fiber.NewError(fiber.StatusNotFound, "file not found"))
