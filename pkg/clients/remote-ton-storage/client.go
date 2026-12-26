@@ -403,7 +403,7 @@ func (c *client) doLoadTorrent(ctx context.Context, bagID string) (torrent *tons
 	}
 
 	hStart := time.Now()
-	if waitHeader(ctx, torrent) != nil {
+	if loadHeader(ctx, torrent, constants.RemoteHeaderRestartAfter, constants.RemoteHeaderRestarts) != nil {
 		err = ErrTimeout
 		if c.metrics != nil {
 			c.metrics.downloaderCreations.WithLabelValues("timeout").Inc()
@@ -421,6 +421,29 @@ func (c *client) doLoadTorrent(ctx context.Context, bagID string) (torrent *tons
 	}
 
 	return
+}
+
+// tonutils-storage connects to three nodes at a time and gives a silent one 45 seconds. A restart frees the slots,
+// and the nodes already tried are skipped for at least 30 seconds.
+func loadHeader(ctx context.Context, t *tonstorage.Torrent, restartAfter time.Duration, restarts int) error {
+	for range restarts {
+		attemptCtx, cancel := context.WithTimeout(ctx, restartAfter)
+		err := waitHeader(attemptCtx, t)
+		cancel()
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+
+		t.Stop()
+		t.Wait()
+		if err = t.Start(true, false, false); err != nil {
+			return fmt.Errorf("failed to restart torrent: %w", err)
+		}
+	}
+	return waitHeader(ctx, t)
 }
 
 // IsActive's second value is activeUpload && Header != nil, so after Start(true, ...) it reports a loaded header.

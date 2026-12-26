@@ -269,6 +269,26 @@ func TestWaitHeader(t *testing.T) {
 	}
 }
 
+func TestLoadHeaderRestartsTorrent(t *testing.T) {
+	// A stopped torrent does not report its header, so only a restart can make it visible.
+	torrent := tonstorage.NewTorrent("", NewVirtualStorage(), nil)
+	torrent.BagID = make([]byte, 32)
+	torrent.Header = &tonstorage.TorrentHeader{}
+	defer torrent.Stop()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if err := loadHeader(ctx, torrent, 10*time.Millisecond, 0); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("no restarts: %v", err)
+	}
+
+	ctx, cancel = context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := loadHeader(ctx, torrent, 10*time.Millisecond, 1); err != nil {
+		t.Fatalf("one restart: %v", err)
+	}
+}
+
 func TestStreamEmptyFileAtBagEnd(t *testing.T) {
 	// The only file is empty and starts right after the header, at a piece the bag does not have.
 	torrent := tonstorage.NewTorrent("", NewVirtualStorage(), nil)
