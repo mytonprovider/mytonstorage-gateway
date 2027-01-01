@@ -136,6 +136,17 @@ func (h *handler) updateBanStatus(c *fiber.Ctx) (err error) {
 		return errorHandler(c, fiber.NewError(fiber.StatusBadRequest, "invalid request body"))
 	}
 
+	for i := range statuses {
+		bagID, ok := parseBagID(statuses[i].BagID)
+		if !ok {
+			log.Error("invalid bagid format")
+			err = fiber.NewError(fiber.StatusBadRequest, "invalid bagid")
+			return errorHandler(c, err)
+		}
+
+		statuses[i].BagID = bagID
+	}
+
 	if err := h.reports.UpdateBanStatus(c.Context(), statuses); err != nil {
 		log.Error("failed to update ban status", slog.String("error", err.Error()))
 		return errorHandler(c, err)
@@ -154,7 +165,8 @@ func (h *handler) getReportsByBagID(c *fiber.Ctx) (err error) {
 		slog.Any("headers", c.GetReqHeaders()),
 	)
 
-	if !validateBagID(bagID) {
+	bagID, ok := parseBagID(bagID)
+	if !ok {
 		log.Error("invalid bagid format")
 		err = fiber.NewError(fiber.StatusBadRequest, "invalid bagid")
 		return errorHandler(c, err)
@@ -181,7 +193,8 @@ func (h *handler) getBan(c *fiber.Ctx) (err error) {
 		slog.Any("headers", c.GetReqHeaders()),
 	)
 
-	if !validateBagID(bagID) {
+	bagID, ok := parseBagID(bagID)
+	if !ok {
 		log.Error("invalid bagid format")
 		err = fiber.NewError(fiber.StatusBadRequest, "invalid bagid")
 		return errorHandler(c, err)
@@ -220,13 +233,14 @@ func (h *handler) addReport(c *fiber.Ctx) (err error) {
 		return errorHandler(c, fiber.NewError(fiber.StatusBadRequest, "invalid request body"))
 	}
 
-	report.BagID = strings.ToLower(report.BagID)
-
-	if !validateBagID(report.BagID) {
+	bagID, ok := parseBagID(report.BagID)
+	if !ok {
 		log.Error("invalid bagid format")
 		err = fiber.NewError(fiber.StatusBadRequest, "invalid bagid")
 		return errorHandler(c, err)
 	}
+
+	report.BagID = bagID
 
 	if err := h.reports.AddReport(c.Context(), report); err != nil {
 		log.Error("failed to add report", slog.String("error", err.Error()))
@@ -237,7 +251,8 @@ func (h *handler) addReport(c *fiber.Ctx) (err error) {
 }
 
 func (h *handler) getBagInfoResponse(c *fiber.Ctx, bagid, path string, log *slog.Logger) (err error) {
-	if !validateBagID(bagid) {
+	bagid, ok := parseBagID(bagid)
+	if !ok {
 		log.Error("invalid bagid format")
 		return errorHandler(c, fiber.NewError(fiber.StatusBadRequest, "invalid bagid"))
 	}
