@@ -17,7 +17,7 @@
 
 ## Локальная разработка (Docker)
 
-**Нужно:** [Docker](https://docs.docker.com/), [Task](https://taskfile.dev), Go 1.24+ (для локальной сборки вне контейнера).
+**Нужно:** [Docker](https://docs.docker.com/), [Task](https://taskfile.dev), Go 1.26+ (для локальной сборки вне контейнера).
 
 Стек в контейнерах: **PostgreSQL**, **tonutils-storage** (v1.5.1), **gateway**.
 

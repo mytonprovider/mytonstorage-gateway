@@ -13,8 +13,13 @@ const (
 	BagHeaderLoadPollInterval = 500 * time.Millisecond
 	BagHeaderFailCacheTTL     = 2 * time.Minute
 
-	RemoteDownloaderTimeout   = 10 * time.Second
+	RemoteHeaderLoadTimeout   = 15 * time.Second
+	RemoteHeaderRestartAfter  = 5 * time.Second
+	RemoteHeaderRestarts      = 2
 	RemoteTorrentFailCacheTTL = 2 * time.Minute
+
+	// Tonutils-Proxy stops unused bags after 5 min; after 10 min tonutils-storage closes idle peers anyway
+	RemoteTorrentIdleTimeout = 10 * time.Minute
 )
 
 // Sorting constants

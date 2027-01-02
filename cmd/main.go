@@ -15,6 +15,7 @@ import (
 
 	remotetonstorage "mytonstorage-gateway/pkg/clients/remote-ton-storage"
 	tonstorage "mytonstorage-gateway/pkg/clients/ton-storage"
+	"mytonstorage-gateway/pkg/constants"
 	"mytonstorage-gateway/pkg/httpServer"
 	filesRepository "mytonstorage-gateway/pkg/repositories/files"
 	filesService "mytonstorage-gateway/pkg/services/files"
@@ -132,6 +133,8 @@ func run() (err error) {
 	accessTokens := strings.Split(config.System.AccessTokens, ";")
 	app := fiber.New(fiber.Config{
 		ProxyHeader: "X-Real-IP",
+		// Bounds the whole response write, so a client that stops reading a file releases it.
+		WriteTimeout: time.Second * constants.FileDownloadTimeoutSeconds,
 	})
 	server := httpServer.New(
 		app,

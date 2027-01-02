@@ -63,6 +63,21 @@ func (v *VirtualStorage) SetTorrent(t *storage.Torrent) error {
 	return nil
 }
 
+// A newer load of the same bag may have replaced t.
+func (v *VirtualStorage) RemoveTorrent(t *storage.Torrent) {
+	id, err := tl.Hash(keys.PublicKeyOverlay{Key: t.BagID})
+	if err != nil {
+		return
+	}
+
+	v.mx.Lock()
+	defer v.mx.Unlock()
+
+	if v.torrents[string(id)] == t {
+		delete(v.torrents, string(id))
+	}
+}
+
 func (v *VirtualStorage) SetActiveFiles(bagId []byte, ids []uint32) error {
 	panic("virtual")
 }

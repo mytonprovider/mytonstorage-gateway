@@ -1,6 +1,7 @@
 package remotetonstorage
 
 import (
+	"errors"
 	"io"
 	"sync"
 	"time"
@@ -15,6 +16,9 @@ type meteredStream struct {
 	ttfbObserved  bool
 	closed        sync.Once
 	onClose       func()
+	size          uint64
+	read          uint64
+	readErr       error
 }
 
 func (m *meteredStream) Read(p []byte) (int, error) {
@@ -25,6 +29,10 @@ func (m *meteredStream) Read(p []byte) (int, error) {
 			m.ttfbObserved = true
 		})
 		m.metrics.streamFileBytes.Add(float64(n))
+	}
+	m.read += uint64(n)
+	if err != nil && !errors.Is(err, io.EOF) {
+		m.readErr = err
 	}
 	return n, err
 }
@@ -37,9 +45,21 @@ func (m *meteredStream) Close() error {
 		}
 		errRet = m.ReadCloser.Close()
 		if m.metrics != nil {
-			m.metrics.streamFileDuration.WithLabelValues("success").Observe(time.Since(m.start).Seconds())
+			m.metrics.streamFileDuration.WithLabelValues(m.result()).Observe(time.Since(m.start).Seconds())
 			m.metrics.activeStreams.Dec()
 		}
 	})
 	return errRet
+}
+
+// result is "success" for a stream read to its size, "error" for a failed read and "closed" when the reader left first.
+func (m *meteredStream) result() string {
+	switch {
+	case m.read == m.size:
+		return "success"
+	case m.readErr != nil:
+		return "error"
+	default:
+		return "closed"
+	}
 }
